@@ -62,7 +62,8 @@ pub fn tool_call(input: &Value) -> Value {
     let (tool, mut tool_input) = match name {
         "run_command" => ("Bash", json!({ "command": s("CommandLine"), "description": s("toolSummary") })),
         "ask_question" => ("AskUserQuestion", json!({})),
-        "view_file" => ("Read", json!({ "file_path": file })),
+        // agy 1.5.25 reads with read_file { Path }; view_file is the older name.
+        "read_file" | "view_file" => ("Read", json!({ "file_path": file })),
         n if n.contains("write") => ("Write", json!({ "file_path": file })),
         n if ["replace", "edit", "file_change"].iter().any(|k| n.contains(k)) => ("Edit", json!({ "file_path": file })),
         n => (n, json!({ "toolSummary": s("toolSummary") })),
@@ -254,6 +255,13 @@ mod tests {
         assert_eq!(v["tool_name"], "Bash");
         assert_eq!(v["tool_input"], json!({ "command": "ls", "description": "List files" }));
         assert_eq!(v["permission_mode"], "default");
+        // Captured from agy 1.5.25: read_file and edit_file both name the file in Path.
+        let v = tool_call(&call("read_file", json!({ "Path": "/w/notes.txt" }), "go"));
+        assert_eq!(v["tool_name"], "Read");
+        assert_eq!(crate::hook::activity_summary("Read", &v["tool_input"]).as_deref(), Some("/w/notes.txt"));
+        let v = tool_call(&call("edit_file", json!({ "Path": "/w/notes.txt", "Target": "hello", "Replacement": "hi" }), "go"));
+        assert_eq!(v["tool_name"], "Edit");
+        assert_eq!(v["tool_input"]["file_path"], "/w/notes.txt");
         let v = tool_call(&call("grep_search", json!({ "toolSummary": "Find uses" }), "go"));
         assert_eq!(v["tool_name"], "grep_search");
         assert_eq!(crate::hook::activity_summary("grep_search", &v["tool_input"]).as_deref(), Some("Find uses"));
