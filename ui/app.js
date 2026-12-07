@@ -1046,7 +1046,7 @@ function renderQuestion() {
   slot.dataset.rid = String(p.id);
   const questions = p.tool_input.questions || [];
   const form = el('form', 'question-card');
-  form.append(el('div', 'question-title', el('span', { class: 'pill waiting', text: 'Claude is asking' }), el('span', { class: 'help', text: 'Your answers go straight back to Claude.' })));
+  form.append(el('div', 'question-title', el('span', { class: 'pill waiting', text: `${agentName()} is asking` }), el('span', { class: 'help', text: `Your answers go straight back to ${agentName()}.` })));
   questions.forEach((q, i) => {
     const name = `q${i}`;
     const opts = (q.options || []).map((o) =>
@@ -1083,6 +1083,10 @@ function renderQuestion() {
   slot.replaceChildren(form);
 }
 
+function agentName() {
+  return state.session?.agent === 'agy' ? 'agy' : 'Claude';
+}
+
 // ---------- decision bar ----------
 
 function renderDecide() {
@@ -1095,6 +1099,8 @@ function renderDecide() {
   if (bar.hidden) return;
   $('terminal').hidden = !review;
   $('approve-group').hidden = !review;
+  // agy keeps its own mode after approval; a hook can't switch it.
+  $('approve-group').querySelector('.segmented').hidden = s.agent === 'agy';
   $('changes').firstChild.textContent = review ? 'Request changes ' : 'Send with my next message ';
   $('decide-note').textContent = review ? '' : 'Claude is not waiting for a review.';
   for (const b of document.querySelectorAll('#approve-group [data-mode]')) b.setAttribute('aria-pressed', String(b.dataset.mode === state.mode));
@@ -1181,7 +1187,8 @@ function executionView(s) {
   }
   const mode = { default: 'manual', acceptEdits: 'accept edits', auto: 'auto' }[s.approved.mode] || s.approved.mode;
   const done = s.todos.filter((t) => t.status === 'completed').length;
-  const out = [el('div', 'section-head', el('h2', { text: 'Tasks' }), el('span', { class: 'help', text: `Round ${s.approved.round} approved at ${clock(s.approved.at)} in ${mode} mode` }))];
+  const when = `Round ${s.approved.round} approved at ${clock(s.approved.at)}`;
+  const out = [el('div', 'section-head', el('h2', { text: 'Tasks' }), el('span', { class: 'help', text: s.agent === 'agy' ? when : `${when} in ${mode} mode` }))];
   if (s.todos.length) {
     out.push(el('div', 'meter', el('span', { style: `width:${Math.round((done / s.todos.length) * 100)}%` })));
     out.push(el('div', 'list', ...s.todos.map((t) => {

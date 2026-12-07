@@ -176,6 +176,12 @@ pub struct Session {
     /// Feedback sent while Claude was not waiting; goes with your next message.
     #[serde(default)]
     pub queued: Option<String>,
+    /// The coding agent: None for Claude Code, Some("agy") for agy.
+    #[serde(default)]
+    pub agent: Option<String>,
+    /// agy wrote its plan and asked for feedback; its next Stop opens the review.
+    #[serde(default)]
+    pub review_requested: bool,
 }
 
 const ACTIVITY_CAP: usize = 300;
@@ -202,6 +208,8 @@ impl Session {
             report_requested: false,
             report: None,
             queued: None,
+            agent: None,
+            review_requested: false,
         }
     }
 
@@ -270,6 +278,7 @@ impl Session {
         self.draft = Some(markdown);
         self.reanchor_current();
         self.status = Status::Review;
+        self.review_requested = false;
         self.pending = Some(Pending::Review { id: pending_id, tool_input, since: now_ms() });
         self.touch();
     }
@@ -329,7 +338,7 @@ impl Session {
             return None;
         }
         self.touch();
-        Some(crate::hook::feedback(&new, &follow, general, self.plan_path.as_deref()))
+        Some(crate::hook::feedback(&new, &follow, general, self.plan_path.as_deref(), self.agent.as_deref()))
     }
 
     pub fn record_activity(&mut self, tool: &str, summary: String) {
@@ -393,6 +402,7 @@ impl Session {
 }
 
 /// Tool calls that count as work done on the approved plan.
+/// agy's tools arrive under Claude Code's names (see agy.rs).
 const WORK_TOOLS: [&str; 5] = ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"];
 
 fn first_str(values: &[&Value]) -> Option<String> {

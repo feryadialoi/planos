@@ -75,7 +75,7 @@ pub const REPORT_REQUEST: &str = "PlanOS: the approved plan looks finished. Befo
 \"- [done] step: note\", using done, changed, skipped or partial. Be honest about anything not done.";
 
 /// The review as Claude reads it.
-pub fn feedback(new: &[Comment], follow: &[(Comment, String)], general: &str, plan_path: Option<&str>) -> String {
+pub fn feedback(new: &[Comment], follow: &[(Comment, String)], general: &str, plan_path: Option<&str>, agent: Option<&str>) -> String {
     let mut head = vec![];
     match new.len() {
         0 => {}
@@ -92,7 +92,10 @@ pub fn feedback(new: &[Comment], follow: &[(Comment, String)], general: &str, pl
     } else {
         format!("Plan review: {}.", head.join(", "))
     };
-    out.push_str(" Revise the plan and call ExitPlanMode again.\n");
+    out.push_str(match agent {
+        Some("agy") => " Revise the plan, write implementation_plan.md again as an artifact that requests feedback, and stop for review.\n",
+        _ => " Revise the plan and call ExitPlanMode again.\n",
+    });
     if let Some(p) = plan_path.filter(|_| !new.is_empty()) {
         out.push_str(&format!("Line numbers refer to {p}.\n"));
     }
@@ -158,7 +161,8 @@ pub fn activity_summary(tool: &str, input: &Value) -> Option<String> {
         "WebFetch" => s("url")?,
         "WebSearch" => s("query")?,
         "Agent" | "Task" => s("description")?,
-        _ => return None,
+        // agy says what each tool call does in toolSummary.
+        _ => s("toolSummary")?,
     };
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     Some(if flat.chars().count() > 140 { format!("{}...", flat.chars().take(140).collect::<String>()) } else { flat })
@@ -190,6 +194,7 @@ mod tests {
             &[],
             "keep the rollback section",
             Some("/p/plan.md"),
+            None,
         );
         assert_eq!(
             got,
@@ -205,8 +210,14 @@ mod tests {
 
     #[test]
     fn general_only_feedback_has_no_reply_instruction() {
-        let got = feedback(&[], &[], "too big, split it", Some("/p/plan.md"));
+        let got = feedback(&[], &[], "too big, split it", Some("/p/plan.md"), None);
         assert_eq!(got, "Plan review: changes requested. Revise the plan and call ExitPlanMode again.\n\nGeneral: too big, split it\n");
+    }
+
+    #[test]
+    fn agy_feedback_asks_for_the_plan_artifact_again() {
+        let got = feedback(&[], &[], "split it", None, Some("agy"));
+        assert!(got.starts_with("Plan review: changes requested. Revise the plan, write implementation_plan.md again"), "{got}");
     }
 
     #[test]
@@ -260,5 +271,6 @@ mod tests {
         assert_eq!(activity_summary("Edit", &json!({"file_path": "/a/b.rs"})).as_deref(), Some("/a/b.rs"));
         assert_eq!(activity_summary("Bash", &json!({"command": "ls", "description": "List files"})).as_deref(), Some("List files"));
         assert!(activity_summary("TodoWrite", &json!({})).is_none());
+        assert_eq!(activity_summary("view_file", &json!({"toolSummary": "Read main.rs"})).as_deref(), Some("Read main.rs"));
     }
 }

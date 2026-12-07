@@ -1,8 +1,10 @@
 # PlanOS
 
-**Review Claude Code plans like a document, not a terminal scrollback.**
+**Review Claude Code and agy plans like a document, not a terminal scrollback.**
 
-PlanOS opens Claude Code's plan in your browser as a rendered page. Select any
+PlanOS opens your coding agent's plan in your browser as a rendered page. It
+works with [Claude Code](https://claude.com/claude-code) and with agy
+(Antigravity CLI). Select any
 text to comment on it, suggest new wording, answer Claude's questions in a
 form, and approve when it is right. Each revision shows what changed and keeps
 your comment threads, so you never re-read a long plan to find the one line
@@ -65,48 +67,36 @@ Claude's reply.
 
 ## Install
 
-Needs [Rust](https://rustup.rs) 1.85 or newer and
-[Claude Code](https://claude.com/claude-code).
-
-**One line, no clone:**
-
 ```sh
-curl -fsSL https://raw.githubusercontent.com/feryadialoi/planos/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/feryadialoi/planos/main/install.sh | sh
 ```
 
-**From a clone:**
+The script downloads the prebuilt `planos` binary for your machine (macOS or
+Linux, arm64 or x86_64) into `~/.local/bin` and checks its SHA-256 sum. No Rust
+is needed. Then it sets up each agent it finds:
 
-```sh
-git clone https://github.com/feryadialoi/planos && cd planos
-./install.sh
-```
+- **Claude Code**: adds the `planos` marketplace and installs the `planos@planos` plugin.
+- **agy**: adds a `planos` group to `~/.gemini/config/hooks.json`, next to any others.
 
-The script builds `planos` into `~/.cargo/bin`, adds the `planos` marketplace
-to Claude Code and installs the `planos@planos` plugin. Run it again to
-upgrade.
+Restart Claude Code (or run `/reload-plugins`) and agy afterwards.
 
-**By hand**, if you prefer:
+| Option | Effect |
+|---|---|
+| `sh -s -- --build` | Build from source with cargo (Rust 1.85+); `./install.sh --build` in a clone builds that checkout |
+| `sh -s -- --dir DIR` | Install into `DIR` (or set `PLANOS_INSTALL_DIR`) |
+| `sh -s -- --no-agents` | Leave Claude Code and agy alone |
+| `sh -s -- --uninstall` | Remove the plugin, the agy hooks and the binary; saved plans stay in `~/.planos` |
 
-```sh
-cargo install --locked --git https://github.com/feryadialoi/planos
-claude plugin marketplace add feryadialoi/planos
-claude plugin install planos@planos
-```
+**Upgrade:** `planos update` installs the latest release when it is newer
+(`planos update --check` only reports). Every merge to `main` is released.
 
-Then restart Claude Code, or run `/reload-plugins` in a running session.
-
-**Uninstall:**
-
-```sh
-./install.sh --uninstall     # or: curl -fsSL .../install.sh | bash -s -- --uninstall
-```
-
-This removes the plugin, the marketplace and the binary. Saved plans stay in
-`~/.planos`; delete that folder to remove them too.
+**agy only, by hand:** `planos setup agy` adds the hooks and
+`planos setup agy --remove` takes them out.
 
 ## Quick start
 
-1. In Claude Code, enter plan mode with `shift+tab` and ask for a plan.
+1. Enter plan mode and ask for a plan: `shift+tab` in Claude Code, or
+   `agy --mode plan` (or `shift+tab`) in agy.
 2. The PlanOS page opens on its own when Claude asks a question or presents
    the plan. Run `planos open` to open it any time.
 3. Review:
@@ -165,6 +155,23 @@ your session.
 
 See [docs/design.md](docs/design.md) for the full design.
 
+### agy
+
+agy's plan mode has no ExitPlanMode: the model writes its plan as the
+`implementation_plan.md` artifact, asks for feedback and ends its turn.
+`planos hook --agent agy` turns agy's hook calls into the same flow:
+
+| agy hook | Used for |
+|---|---|
+| `PostToolUse` | The live draft (the `implementation_plan.md` write), and the activity feed |
+| `Stop` | After a plan written for feedback: holds the turn while you review. Approve answers `continue` so agy carries the plan out; Request changes answers `continue` with your comments. Later, asks for the plan check. |
+| `PreToolUse` on `ask_question` (plan mode) | The question form. Your answers go back as the reason the call was declined, which agy reads as the answer. |
+| `PreInvocation` | Delivers comments queued while agy was not waiting for a review |
+
+Differences from Claude Code: there is no mode picker on approve (agy keeps its
+own mode), and while a review is open the agy terminal waits for the page;
+**Answer in terminal** hands it back.
+
 ## Security and privacy
 
 - Everything stays on your machine. The service listens on `127.0.0.1` only
@@ -179,10 +186,12 @@ See [docs/design.md](docs/design.md) for the full design.
 | Command | What it does |
 |---|---|
 | `planos open` | Start the service if needed and open the plans page |
+| `planos update [--check]` | Install the latest release when it is newer |
+| `planos setup agy [--remove]` | Add PlanOS's hooks to agy (or remove them) |
 | `planos status` | Show whether the service is running, and its version |
 | `planos stop` | Stop the service (the next hook starts it again) |
 | `planos serve` | Run the service in the foreground |
-| `planos hook` | Handle one Claude Code hook call (used by the plugin) |
+| `planos hook [--agent agy]` | Handle one hook call (used by the plugin and the agy hooks) |
 | `planos --version` | Print the version |
 
 ## Configuration

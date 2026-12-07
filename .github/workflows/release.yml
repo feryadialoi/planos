@@ -1,0 +1,202 @@
+# Prebuilt planos binaries, so installing needs no Rust toolchain.
+#
+# Each target is compiled once, in release mode. On a pull request that is all, to show it
+# builds. On main the binaries become the latest GitHub release, which install.sh downloads.
+#
+# Every push to main is a release: the next patch version after the newest v* tag, or the
+# crate's version when there is none or it is ahead of that tag (bump Cargo.toml's version
+# to start a new minor or major line). The workflow creates the tag; nobody tags by hand.
+name: release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A newer push makes an older pull request run pointless. On main every run is a release of its
+# own and starts at once (its own group): one run never waits for another's Mac build, and none
+# is cancelled. Two runs at the same time cannot take the same version: the version job reserves
+# its tag first (below).
+concurrency:
+  group: release-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.next.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: next
+        env:
+          RELEASE: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+        run: |
+          # On main the tag is pushed at once, before anything is built: a push fails when the
+          # tag exists (another run took it), and then the next number is tried.
+          for try in 1 2 3 4 5; do
+            git fetch --quiet --tags --force
+            last=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)
+            crate=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+            newest=$(printf '%s\n%s\n' "${last#v}" "$crate" | sort -V | tail -n 1)
+            if [ -z "$last" ] || { [ "$newest" = "$crate" ] && [ "$crate" != "${last#v}" ]; }; then
+              # No release yet, or Cargo.toml was bumped past the newest tag.
+              tag="v$crate"
+            else
+              IFS=. read -r major minor patch <<< "${last#v}"
+              tag="v$major.$minor.$((patch + 1))"
+            fi
+            if [ "$RELEASE" != true ]; then
+              break
+            fi
+            git tag "$tag" "$GITHUB_SHA"
+            if git push --quiet origin "refs/tags/$tag"; then
+              break
+            fi
+            git tag -d "$tag" >/dev/null
+            tag=""
+          done
+          [ -n "$tag" ] || { echo "could not reserve a version tag"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Releasing $tag"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # musl: one static binary for any Linux, whatever its glibc.
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+      - name: musl tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.os }}
+          # Only main's runs write the cache; a pull request reads it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Tests run on one target only; the code has no platform-specific paths worth a matrix.
+      - name: Lint and test
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Build
+        env:
+          CARGO_INCREMENTAL: "0"
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          for t in ${{ matrix.target }}; do
+            PLANOS_VERSION="${TAG#v}" cargo build --locked --release --bin planos --target "$t"
+          done
+      - name: Package
+        run: |
+          if command -v sha256sum >/dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
+          for t in ${{ matrix.target }}; do
+            tar -czf planos-$t.tar.gz -C "target/$t/release" planos
+            $sum planos-$t.tar.gz > planos-$t.tar.gz.sha256
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: planos-${{ matrix.os }}
+          path: planos-*.tar.gz*
+          retention-days: 7
+
+  # Hosted macOS runners are scarce and a job can wait many minutes for one, so the release does
+  # not wait for it: the Mac binaries are added to the published release when this job is done.
+  # Both Mac targets share one Apple Silicon runner (Intel is cross-compiled).
+  build-mac:
+    needs: version
+    runs-on: macos-15
+    env:
+      TARGETS: aarch64-apple-darwin x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add $TARGETS
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-15
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build
+        env:
+          CARGO_INCREMENTAL: "0"
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          for t in $TARGETS; do
+            PLANOS_VERSION="${TAG#v}" cargo build --locked --release --bin planos --target "$t"
+          done
+      - name: Package
+        run: |
+          for t in $TARGETS; do
+            tar -czf planos-$t.tar.gz -C "target/$t/release" planos
+            shasum -a 256 planos-$t.tar.gz > planos-$t.tar.gz.sha256
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: planos-macos-15
+          path: planos-*.tar.gz*
+          retention-days: 7
+
+  release:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: planos-ubuntu-*
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: >-
+          gh release create "$TAG" dist/*
+          --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes --latest
+
+  # The Mac binaries, added to the release published above once the Mac build is done.
+  release-mac:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [version, build-mac, release]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: planos-macos-15
+          path: dist
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
