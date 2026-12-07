@@ -84,7 +84,7 @@ impl Client {
     /// Make sure this version of the service is running.
     pub fn ensure(&self) -> Result<()> {
         match self.version() {
-            Some(v) if v == env!("CARGO_PKG_VERSION") => return Ok(()),
+            Some(v) if v == crate::VERSION => return Ok(()),
             Some(_) => {
                 let _ = self.post("/api/shutdown", &json!({}), Duration::from_secs(2));
                 std::thread::sleep(Duration::from_millis(400));
@@ -94,7 +94,7 @@ impl Client {
         self.spawn()?;
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(5) {
-            if self.version().as_deref() == Some(env!("CARGO_PKG_VERSION")) {
+            if self.version().as_deref() == Some(crate::VERSION) {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -261,8 +261,8 @@ pub fn run_hook(input: &Value) -> Result<Option<Value>> {
             tool_event(input);
             Ok(None)
         }
-        ("Stop", _) => Ok(quick("/api/hook/stop", input, "Stop")),
-        ("UserPromptSubmit", _) => Ok(quick("/api/hook/prompt", input, "UserPromptSubmit")),
+        ("Stop", _) => Ok(quick_hook("/api/hook/stop", input, "Stop")),
+        ("UserPromptSubmit", _) => Ok(quick_hook("/api/hook/prompt", input, "UserPromptSubmit")),
         _ => Ok(None),
     }
 }
@@ -277,26 +277,37 @@ fn plan_text(tool_input: &Value) -> Option<(String, Option<String>)> {
 }
 
 fn review(input: &Value) -> Result<Option<Value>> {
+    let Some(decision) = review_decision(input)? else { return Ok(None) };
+    Ok(hook::review_output(&decision, &input["tool_input"]))
+}
+
+/// Present the plan in `input.tool_input` and wait for your decision; None
+/// when there is no plan to show.
+pub fn review_decision(input: &Value) -> Result<Option<Decision>> {
     let Some((plan, plan_path)) = plan_text(&input["tool_input"]) else {
-        eprintln!("PlanOS: no plan in the hook input, leaving it to Claude Code");
+        eprintln!("PlanOS: no plan in the hook input, leaving it to the agent");
         return Ok(None);
     };
     let c = Client::new()?;
     c.ensure()?;
     let body = json!({
         "session_id": input["session_id"], "cwd": input["cwd"], "tool_input": input["tool_input"],
-        "plan": plan, "plan_path": plan_path,
+        "plan": plan, "plan_path": plan_path, "agent": input["agent"],
     });
-    let decision = c.start_and_wait("/api/hook/review", &body)?;
-    Ok(hook::review_output(&decision, &input["tool_input"]))
+    Ok(Some(c.start_and_wait("/api/hook/review", &body)?))
 }
 
 fn ask(input: &Value) -> Result<Option<Value>> {
+    let decision = ask_decision(input)?;
+    Ok(hook::ask_output(&decision, &input["tool_input"]))
+}
+
+/// Show the questions in `input.tool_input` and wait for your answers.
+pub fn ask_decision(input: &Value) -> Result<Decision> {
     let c = Client::new()?;
     c.ensure()?;
-    let body = json!({ "session_id": input["session_id"], "cwd": input["cwd"], "tool_input": input["tool_input"] });
-    let decision = c.start_and_wait("/api/hook/ask", &body)?;
-    Ok(hook::ask_output(&decision, &input["tool_input"]))
+    let body = json!({ "session_id": input["session_id"], "cwd": input["cwd"], "tool_input": input["tool_input"], "agent": input["agent"] });
+    c.start_and_wait("/api/hook/ask", &body)
 }
 
 impl Client {
@@ -320,19 +331,21 @@ const TODO_TOOLS: [&str; 3] = ["TodoWrite", "TaskCreate", "TaskUpdate"];
 
 /// PostToolUse (async): plan file writes start or update a session; other
 /// calls only matter to a session that is executing, which the service decides.
-fn tool_event(input: &Value) {
+pub fn tool_event(input: &Value) {
     let Ok(c) = Client::new() else { return };
     let tool = input["tool_name"].as_str().unwrap_or("");
     let path = input["tool_input"]["file_path"].as_str().unwrap_or("");
     let mut body = json!({
         "session_id": input["session_id"], "cwd": input["cwd"], "tool_name": tool,
         "permission_mode": input["permission_mode"], "tool_input": slim(&input["tool_input"]),
+        "agent": input["agent"], "request_review": input["request_review"],
     });
     if TODO_TOOLS.contains(&tool) {
         body["tool_input"] = input["tool_input"].clone();
         body["tool_response"] = input["tool_response"].clone();
     }
-    if PLAN_TOOLS.contains(&tool) && path.contains("/.claude/plans/") && path.ends_with(".md")
+    let plan_file = (path.contains("/.claude/plans/") && path.ends_with(".md")) || crate::agy::is_plan_path(path);
+    if PLAN_TOOLS.contains(&tool) && plan_file
         && let Ok(text) = std::fs::read_to_string(path) {
             body["plan"] = Value::String(text);
             body["plan_path"] = Value::String(path.to_string());
@@ -355,11 +368,20 @@ fn slim(v: &Value) -> Value {
 }
 
 /// Stop and UserPromptSubmit: never start the service, never block long.
-fn quick(path: &str, input: &Value, event: &str) -> Option<Value> {
+fn quick_hook(path: &str, input: &Value, event: &str) -> Option<Value> {
+    Some(hook::context_output(event, &quick_context(path, input)?))
+}
+
+/// The service's answer to a quick hook call, or None when it is not running.
+pub fn quick(path: &str, body: &Value) -> Option<Value> {
     let c = Client::new().ok()?;
-    let (code, v) = c.post(path, input, Duration::from_secs(3)).ok()?;
-    let text = v["context"].as_str().filter(|_| code == 200)?;
-    Some(hook::context_output(event, text))
+    let (code, v) = c.post(path, body, Duration::from_secs(3)).ok()?;
+    (code == 200).then_some(v)
+}
+
+/// The text a quick hook call adds to the conversation, if any.
+pub fn quick_context(path: &str, body: &Value) -> Option<String> {
+    quick(path, body)?["context"].as_str().map(str::to_string)
 }
 
 #[cfg(test)]

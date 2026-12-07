@@ -77,7 +77,7 @@ impl App {
 pub async fn serve(home: PathBuf, port: u16, token: String) -> Result<()> {
     let app = App::new(&home, token)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.with_context(|| format!("bind 127.0.0.1:{port}"))?;
-    eprintln!("PlanOS {} serving on http://127.0.0.1:{port}", env!("CARGO_PKG_VERSION"));
+    eprintln!("PlanOS {} serving on http://127.0.0.1:{port}", crate::VERSION);
 
     let sweeper = app.clone();
     tokio::spawn(async move {
@@ -183,7 +183,7 @@ fn err(code: StatusCode, msg: &str) -> Response {
 
 async fn health(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     guard!(app, headers);
-    Json(json!({ "version": env!("CARGO_PKG_VERSION") })).into_response()
+    Json(json!({ "version": crate::VERSION })).into_response()
 }
 
 async fn shutdown(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
@@ -209,6 +209,9 @@ struct HookCall {
     plan: Option<String>,
     #[serde(default)]
     plan_path: Option<String>,
+    /// The coding agent, when it is not Claude Code ("agy").
+    #[serde(default)]
+    agent: Option<String>,
 }
 
 async fn hook_review(State(app): State<Arc<App>>, headers: HeaderMap, Json(call): Json<HookCall>) -> Response {
@@ -219,6 +222,9 @@ async fn hook_review(State(app): State<Arc<App>>, headers: HeaderMap, Json(call)
     g.next_request += 1;
     let rid = g.next_request;
     let s = g.store.session(&call.session_id, &call.cwd);
+    if call.agent.is_some() {
+        s.agent = call.agent.clone();
+    }
     s.present(plan, call.plan_path.clone(), rid, call.tool_input.clone());
     let _ = g.store.save(&call.session_id);
     g.waiting.insert(rid, Instant::now());
@@ -235,6 +241,9 @@ async fn hook_ask(State(app): State<Arc<App>>, headers: HeaderMap, Json(call): J
     g.next_request += 1;
     let rid = g.next_request;
     let s = g.store.session(&call.session_id, &call.cwd);
+    if call.agent.is_some() {
+        s.agent = call.agent.clone();
+    }
     s.pending = Some(Pending::Question { id: rid, tool_input: call.tool_input.clone(), since: now_ms() });
     s.touch();
     let _ = g.store.save(&call.session_id);
@@ -360,7 +369,15 @@ async fn hook_event(State(app): State<Arc<App>>, headers: HeaderMap, Json(v): Js
     }
     if let (Some(plan), Some(path)) = (v["plan"].as_str(), v["plan_path"].as_str()) {
         let cwd = v["cwd"].as_str().unwrap_or("");
-        g.store.session(sid, cwd).plan_written(path, plan.to_string());
+        let s = g.store.session(sid, cwd);
+        if let Some(agent) = v["agent"].as_str() {
+            s.agent = Some(agent.to_string());
+        }
+        s.plan_written(path, plan.to_string());
+        // agy has no ExitPlanMode: a plan written for feedback is presented at its next Stop.
+        if v["request_review"] == true {
+            s.review_requested = true;
+        }
         changed = true;
     } else if let Some(s) = g.store.sessions.get_mut(sid)
         && s.status == Status::Executing {
@@ -393,6 +410,13 @@ async fn hook_stop(State(app): State<Arc<App>>, headers: HeaderMap, Json(call): 
     // The turn ended, so nothing is waiting on the page any more.
     g.settle_elsewhere(&call.session_id);
     let Some(s) = g.store.sessions.get_mut(&call.session_id) else { return Json(json!({})).into_response() };
+    // agy stopped to wait for feedback on its plan: the hook opens the review.
+    if s.review_requested
+        && let Some(plan) = s.draft.clone() {
+            let plan_path = s.plan_path.clone();
+            drop(g);
+            return Json(json!({ "review": { "plan": plan, "plan_path": plan_path } })).into_response();
+        }
     let mut context = None;
     if s.report_requested && s.report.is_none() {
         if let Some(items) = crate::store::parse_report(&call.last_assistant_message) {
@@ -820,6 +844,31 @@ mod tests {
         assert!(p["context"].as_str().unwrap().contains("Which idea?"));
         let (_, p) = call(&app, "POST", "/api/hook/prompt", json!({"session_id": "s2"})).await;
         assert!(p["context"].is_null(), "delivered once");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn agy_plan_written_for_feedback_is_reviewed_at_stop() {
+        let (app, dir) = app();
+        let plan_path = "/h/.gemini/antigravity-cli/brain/c1/implementation_plan.md";
+        // A plain plan write is a draft; Stop has nothing to review.
+        call(&app, "POST", "/api/hook/event", json!({"session_id": "c1", "cwd": "/p", "tool_name": "Write", "agent": "agy", "plan": "# P\n", "plan_path": plan_path})).await;
+        let (_, v) = call(&app, "POST", "/api/hook/stop", json!({"session_id": "c1"})).await;
+        assert!(v.get("review").is_none());
+        // Written for feedback: the next Stop returns the plan to review.
+        call(&app, "POST", "/api/hook/event", json!({"session_id": "c1", "cwd": "/p", "tool_name": "Write", "agent": "agy", "request_review": true, "plan": "# P\n\nStep.\n", "plan_path": plan_path})).await;
+        let (_, v) = call(&app, "POST", "/api/hook/stop", json!({"session_id": "c1"})).await;
+        assert_eq!(v["review"]["plan"], "# P\n\nStep.\n");
+        assert_eq!(v["review"]["plan_path"], plan_path);
+        // Presenting it clears the request, and changes are worded for agy.
+        let (_, r) = call(&app, "POST", "/api/hook/review", json!({"session_id": "c1", "cwd": "/p", "tool_input": {}, "plan": "# P\n\nStep.\n", "agent": "agy"})).await;
+        let rid = r["request_id"].as_u64().unwrap();
+        let (_, s) = call(&app, "GET", "/api/s/c1?v=0", Value::Null).await;
+        assert_eq!(s["session"]["agent"], "agy");
+        assert_eq!(s["session"]["review_requested"], false);
+        call(&app, "POST", "/api/s/c1/decide", json!({"decision": "changes", "general": "smaller"})).await;
+        let (_, d) = call(&app, "GET", &format!("/api/hook/wait/{rid}"), Value::Null).await;
+        assert!(d["feedback"].as_str().unwrap().contains("write implementation_plan.md again"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -1,22 +1,32 @@
+mod agy;
 mod client;
 mod daemon;
 mod hook;
 mod render;
 mod store;
+mod update;
 
 use std::io::Read;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 
-const USAGE: &str = "PlanOS: plan with Claude Code in the browser.
+/// The release version, set by the release build; a local build says the crate's.
+pub const VERSION: &str = match option_env!("PLANOS_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+const USAGE: &str = "PlanOS: plan with Claude Code or agy in the browser.
 
 Usage:
-  planos hook      Run as a Claude Code hook (reads the hook JSON on stdin)
-  planos open      Open the PlanOS page
-  planos serve     Run the local service (started for you by the hooks)
-  planos status    Show whether the service is running
-  planos stop      Stop the service
+  planos hook [--agent agy]    Run as a hook (reads the hook JSON on stdin)
+  planos open                  Open the PlanOS page
+  planos setup agy [--remove]  Add PlanOS's hooks to agy (or remove them)
+  planos update [--check]      Install the latest release when it is newer
+  planos serve                 Run the local service (started for you by the hooks)
+  planos status                Show whether the service is running
+  planos stop                  Stop the service
   planos --version
 
 Environment:
@@ -31,14 +41,17 @@ and turn off moving between the terminal and the page:
   {\"focus\": false}";
 
 fn main() -> ExitCode {
-    let result = match std::env::args().nth(1).as_deref() {
-        Some("hook") => run_hook(),
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        Some("hook") => run_hook(&args[1..]),
+        Some("setup") => setup(&args[1..]),
+        Some("update") => return ExitCode::from(update::cli(&args[1..], VERSION) as u8),
         Some("serve") => serve(),
         Some("open") => open(),
         Some("status") => status(),
         Some("stop") => stop(),
         Some("--version" | "-V") => {
-            println!("planos {}", env!("CARGO_PKG_VERSION"));
+            println!("planos {VERSION}");
             Ok(())
         }
         _ => {
@@ -57,12 +70,40 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_hook() -> Result<()> {
+fn run_hook(args: &[String]) -> Result<()> {
+    let agent = match args {
+        [] => None,
+        [flag, a] if flag == "--agent" && a == "agy" => Some("agy"),
+        _ => anyhow::bail!("unknown hook arguments: {} (expected --agent agy)", args.join(" ")),
+    };
     let mut stdin = String::new();
     std::io::stdin().read_to_string(&mut stdin).context("read hook input")?;
     let input: serde_json::Value = serde_json::from_str(&stdin).context("parse hook input")?;
-    if let Some(out) = client::run_hook(&input)? {
+    if agent == Some("agy") {
+        println!("{}", agy::run_hook(&input)?);
+    } else if let Some(out) = client::run_hook(&input)? {
         println!("{out}");
+    }
+    Ok(())
+}
+
+fn setup(args: &[String]) -> Result<()> {
+    let remove = match args {
+        [a] if a == "agy" => false,
+        [a, r] if a == "agy" && r == "--remove" => true,
+        _ => anyhow::bail!("usage: planos setup agy [--remove]"),
+    };
+    let path = agy::hooks_file()?;
+    let changed = agy::setup(&path, remove)?;
+    let what = match (remove, changed) {
+        (false, true) => "added the planos hooks to",
+        (false, false) => "the planos hooks are already in",
+        (true, true) => "removed the planos hooks from",
+        (true, false) => "no planos hooks in",
+    };
+    println!("PlanOS: {what} {}", path.display());
+    if !remove {
+        println!("Start agy in plan mode (agy --mode plan, or shift+tab) and ask for a plan.");
     }
     Ok(())
 }
