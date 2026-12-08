@@ -90,6 +90,10 @@ Restart Claude Code (or run `/reload-plugins`) and agy afterwards.
 **Upgrade:** `planos update` installs the latest release when it is newer
 (`planos update --check` only reports). Every merge to `main` is released.
 
+**Remove:** `planos uninstall` stops the service and removes the plugin, the agy hooks and the
+binary, and keeps your saved plans in `~/.planos`. Add `--delete-data` to delete them too, or
+`--dry-run` to see what it would remove.
+
 **agy only, by hand:** `planos setup agy` adds the hooks and
 `planos setup agy --remove` takes them out.
 
@@ -187,6 +191,7 @@ own mode), and while a review is open the agy terminal waits for the page;
 |---|---|
 | `planos open` | Start the service if needed and open the plans page |
 | `planos update [--check]` | Install the latest release when it is newer |
+| `planos uninstall [--delete-data] [--dry-run]` | Remove the plugin, the agy hooks and the binary; `--delete-data` also deletes `~/.planos` |
 | `planos setup agy [--remove]` | Add PlanOS's hooks to agy (or remove them) |
 | `planos status` | Show whether the service is running, and its version |
 | `planos stop` | Stop the service (the next hook starts it again) |

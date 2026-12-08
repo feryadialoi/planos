@@ -194,6 +194,14 @@ fn group() -> Value {
 
 /// Adds (or removes) the `planos` group in agy's hooks.json, keeping every
 /// other group as it is. Returns whether the file changed.
+/// Whether the hooks file at `path` holds PlanOS's group.
+pub fn has_hooks(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|v| v.get(GROUP).is_some())
+}
+
 pub fn setup(path: &Path, remove: bool) -> Result<bool> {
     let mut doc: Value = match std::fs::read_to_string(path) {
         Ok(t) if !t.trim().is_empty() => serde_json::from_str(&t).with_context(|| format!("{} is not valid JSON", path.display()))?,

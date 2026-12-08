@@ -4,6 +4,7 @@ mod daemon;
 mod hook;
 mod render;
 mod store;
+mod uninstall;
 mod update;
 
 use std::io::Read;
@@ -24,6 +25,8 @@ Usage:
   planos open                  Open the PlanOS page
   planos setup agy [--remove]  Add PlanOS's hooks to agy (or remove them)
   planos update [--check]      Install the latest release when it is newer
+  planos uninstall [--delete-data] [--dry-run]
+                               Remove the plugin, the agy hooks and this binary (keeps ~/.planos)
   planos serve                 Run the local service (started for you by the hooks)
   planos status                Show whether the service is running
   planos stop                  Stop the service
@@ -46,6 +49,7 @@ fn main() -> ExitCode {
         Some("hook") => run_hook(&args[1..]),
         Some("setup") => setup(&args[1..]),
         Some("update") => return ExitCode::from(update::cli(&args[1..], VERSION) as u8),
+        Some("uninstall") => return ExitCode::from(uninstall::cli(&args[1..]) as u8),
         Some("serve") => serve(),
         Some("open") => open(),
         Some("status") => status(),
@@ -131,7 +135,7 @@ fn status() -> Result<()> {
     Ok(())
 }
 
-fn stop() -> Result<()> {
+pub fn stop() -> Result<()> {
     let c = client::Client::new()?;
     if c.version().is_none() {
         println!("PlanOS service is not running");

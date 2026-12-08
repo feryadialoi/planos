@@ -30,7 +30,7 @@ Install PlanOS: the planos binary, its Claude Code plugin and its agy hooks.
   curl -fsSL .../install.sh | sh -s -- --uninstall    remove the plugin, the agy hooks and the binary
   ./install.sh --build                                from a clone: build this checkout
 
-PLANOS_INSTALL_DIR sets the folder too. Upgrade later with: planos update
+PLANOS_INSTALL_DIR sets the folder too. Upgrade later with: planos update; remove with: planos uninstall
 USAGE
 }
 
