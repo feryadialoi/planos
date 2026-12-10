@@ -204,6 +204,7 @@ own mode), and while a review is open the agy terminal waits for the page;
 | Setting | Effect |
 |---|---|
 | `~/.planos/config.json` `{"browser": [...]}` | Command that opens the page, for example Chrome with a profile: `{"browser": ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--profile-directory=Default"]}` |
+| `~/.planos/config.json` `{"browser": ["terminal-browser", "open", "--split", "right"]}` | Open the page in terminal-browser in a split pane beside Claude Code instead of a desktop browser. Give the full path to `terminal-browser` if the hook's `PATH` does not include it |
 | `PLANOS_HOME` | State directory (default `~/.planos`) |
 | `PLANOS_PORT` | Service port (default `47820`) |
 | `~/.planos/config.json` `{"focus": false}` | Stay put: no desktop notification from the page when Claude asks, and no jump back to the terminal after you decide on the page (both on by default) |
